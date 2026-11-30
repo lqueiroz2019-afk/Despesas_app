@@ -210,7 +210,8 @@ body.t-cristal .vh input{font-weight:600}
 #lAtivos{flex-wrap:wrap;overflow:visible}
 #lAtivos .ac{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:999px;border:1px solid var(--line);background:var(--bg);color:var(--txt);font-size:13.5px;cursor:pointer}
 #lAtivos .ac b{color:var(--mut);font-weight:400}
-.brow .c3{grid-template-columns:1fr 1fr 1.4fr}.brow .c3 .rcv2{display:block;font-size:11.5px;color:var(--mut);margin-top:2px}
+.brow .c3{grid-template-columns:1fr 1fr 1.5fr}.brow .c3 .rcv2{display:block;font-size:11.5px;color:var(--mut);margin-top:3px;font-weight:400}
+.brow .c3 .dsp{text-align:right;padding-right:11px}.brow .c3 .dsp b{font-size:17px;font-weight:700;letter-spacing:-.01em}
 body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}   /* sem seleção de texto (evita a barra "Toque para pesquisar"); campos de digitação seguem normais */
 input,textarea,select{-webkit-user-select:text;user-select:text}
 </style>
@@ -686,12 +687,13 @@ function aplicaCfg(c){
   if(c.auto&&igual(auto,DEF_AUTO))auto=c.auto;
   garanteReCat();LS.set('cats',cats);LS.set('catsR',catsR);LS.set('cartoes',cartoes);LS.set('auto',auto);
 }
-let syncing=false;
+let syncing=false,again=false,retryT=null,falhas=0;
 async function sync(manual){
-  if(!url||syncing||!navigator.onLine){if(manual)toast(!url?'Configure a URL em Ajustes':'Sem internet');return}
+  if(!url||!navigator.onLine){if(manual)toast(!url?'Configure a URL em Ajustes':'Sem internet');return}
+  if(syncing){again=true;return}   // chamada durante um envio: refaz ao terminar, em vez de ignorar
   const pend=items.filter(i=>!i.sync),od=orcDirty,orev=orcRev,cd=cfgDirty,crev=cfgRev;
   if(!pend.length&&!od&&!cd){if(manual)toast('Tudo sincronizado');return}
-  syncing=true;
+  syncing=true;clearTimeout(retryT);again=false;let falhou=null;
   const LOTE=400,lotes=Math.max(1,Math.ceil(pend.length/LOTE));   // muitos lançamentos (ex.: importação) vão em lotes
   try{
     for(let k=0;k<lotes;k++){
@@ -709,8 +711,10 @@ async function sync(manual){
     save();saveOrc();
     $('#status').textContent='Última sincronização: '+new Date().toLocaleString('pt-BR');
     if(manual)toast('Sincronizado ✓');
-  }catch(e){$('#status').innerHTML=esc('Falha ao sincronizar: '+e.message+(lotes>1?' O que já foi enviado fica salvo; toque de novo para continuar.':' Seus lançamentos continuam salvos no aparelho e serão reenviados.'))+' <button class="btn sec" data-retry="1" type="button">Tentar de novo</button>';if(manual)toast(e.message,4500)}
+  }catch(e){falhou=e;$('#status').innerHTML=esc('Falha ao sincronizar: '+e.message+(lotes>1?' O que já foi enviado fica salvo; toque de novo para continuar.':' Seus lançamentos continuam salvos no aparelho e serão reenviados.'))+' <button class="btn sec" data-retry="1" type="button">Tentar de novo</button>';if(manual)toast(e.message,4500)}
   syncing=false;renderStatus();   // a tela já foi redesenhada pela ação; aqui só o indicador muda
+  if(!falhou){falhas=0;if(again||items.some(i=>!i.sync)||orcDirty||cfgDirty)setTimeout(()=>sync(),400)}   // algo mudou durante o envio
+  else if(falhou.tentar){falhas++;retryT=setTimeout(()=>sync(),Math.min(300000,20000*2**(falhas-1)))}   // falha passageira: tenta de novo sozinho (20s, 40s... até 5 min)
 }
 
 // ---------- renderização ----------
@@ -917,7 +921,7 @@ function orcRow(c,plan,cor){
   const w=v=>p>0?Math.min(100,v/p*100):0,wp=w(pg),wc=Math.min(100-wp,w(cm));
   return `<div class="brow" data-cat="${esc(c)}"><div class="t"><i class="d" style="background:${cor}"></i><b>${esc(c)}</b><input inputmode="decimal" placeholder="0,00" value="${p?dec(p):''}" aria-label="Planejado para ${esc(c)}"></div>
    ${p>0?`<div class="sb ${x?'x':''}"><i class="pg" style="width:${wp}%"></i><i class="cm" style="width:${wc}%"></i></div>
-   <div class="c3"><div>Pago<b>${brl(pg)}</b></div><div>Pendente<b>${brl(cm)}</b></div><div>${disp>=0?'Disponível':'Acima'}<b class="${disp<0?'neg':'pos'}">${brl(Math.abs(disp))}</b>${ar>0.004?`<span class="rcv2">↩ ${brl(ar)} a receber</span>`:''}</div></div>`
+   <div class="c3"><div>Pago<b>${brl(pg)}</b></div><div>Pendente<b>${brl(cm)}</b></div><div class="dsp">${disp>=0?'Disponível':'Acima'}<b class="${disp<0?'neg':'pos'}">${brl(Math.abs(disp))}</b>${ar>0.004?`<span class="rcv2">↩ ${brl(ar)} a receber</span>`:''}</div></div>`
    :`<div class="m"><span>${g>0?brl(g)+' gastos (sem planejamento)':'sem planejamento'}</span></div>`}
    ${sg>0?`<button class="sug" data-sug="${esc(c)}" data-v="${sg}">Sugerir ${brl(sg)} · mediana de 6 meses</button>`:''}</div>`;
 }
@@ -1557,6 +1561,7 @@ window.addEventListener('online',()=>sync());
 let diaApp=hoje();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){const h=hoje();if(h!==diaApp){const antigo=diaApp;diaApp=h;if(mes===antigo.slice(0,7))mes=h.slice(0,7);if($('#data').value===antigo)$('#data').value=h;render()}if(!$('#data').value)$('#data').value=hoje();if(autoLancar())render();sync()}});
 sync();
+setInterval(()=>{if(!document.hidden)sync()},60000);   // rede de segurança: reenvia o que ficou pendente
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(e=>logFalha('App','Modo offline indisponível: '+e.message));
 </script>
 </body>

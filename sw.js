@@ -1,4 +1,4 @@
-const CACHE = 'despesas-58bb973b';
+const CACHE = 'despesas-fc8e164c';
 const FILES = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
