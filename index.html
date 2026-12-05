@@ -214,6 +214,12 @@ body.t-cristal .vh input{font-weight:600}
 .brow .c3 .dsp{text-align:right;padding-right:11px}.brow .c3 .dsp b{font-size:17px;font-weight:700;letter-spacing:-.01em}
 body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}   /* sem seleção de texto (evita a barra "Toque para pesquisar"); campos de digitação seguem normais */
 input,textarea,select{-webkit-user-select:text;user-select:text}
+
+.cf{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:12px 14px}.cf b{font-size:14px}.cf small{display:block;color:var(--mut);font-size:12.5px;margin-top:2px}
+.cf.lk .go{color:var(--pri);font-weight:600;white-space:nowrap;font-size:13px}.cf .w{color:var(--warn);font-weight:600}
+.pto{border-top:1px solid var(--line);padding:10px 0}.pto:first-of-type{border-top:0}.pto b{font-size:14px}.pto small{display:block;color:var(--mut);font-size:12.5px;margin:2px 0 6px}
+.mudb{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;border-radius:9px;background:var(--pri);color:var(--onpri,#fff);margin-left:6px;vertical-align:middle}
+.apg{padding:6px 0;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:10px;align-items:center;font-size:14px}.apg small{display:block;color:var(--mut)}
 </style>
 </head>
 <body class="t-cristal">
@@ -323,6 +329,13 @@ input,textarea,select{-webkit-user-select:text;user-select:text}
     <p class="mut" id="armaz"></p>
     <div id="logFalhas"></div>
     <div class="row2"><button class="btn sec" id="logCopia">Copiar</button><button class="btn sec" id="logLimpa">Limpar</button></div>
+  </div>
+  <div class="card" id="cardPonto">
+    <b>Ponto de conferência</b>
+    <p class="mut">Depois de conferir tudo, marque o ponto. O app guarda uma foto dos dados (até 2) e passa a mostrar só o que mudou dali em diante. Dá para voltar a uma foto.</p>
+    <button class="btn" id="pMarcar">Marcar como conferido hoje</button>
+    <div id="pLista"></div>
+    <button class="btn sec" id="pBuscar">Buscar fotos da planilha</button>
   </div>
   <div class="card">
     <b>Backup em arquivo</b>
@@ -553,10 +566,114 @@ function marcarOk(id){
 let saveSuja=false;   // várias chamadas a save() no mesmo trecho de código viram uma gravação só (feita logo em seguida, nunca adiada)
 function flushSave(){if(!saveSuja)return;saveSuja=false;LS.set('items2',items)}
 let _rr=null;
-const save=()=>{_rr=null;if(window._cc)_cc.k='';if(saveSuja)return;saveSuja=true;queueMicrotask(flushSave)};
+const save=()=>{_rr=null;_mud=null;if(window._cc)_cc.k='';if(saveSuja)return;saveSuja=true;queueMicrotask(flushSave)};
 const saveOrc=()=>{LS.set('orc',orc);LS.set('orcDirty',orcDirty)};
 const live=()=>items.filter(i=>!i.del);
-const touch=it=>{_rr=null;it.rev=(it.rev||0)+1;it.sync=false};
+const touch=it=>{_rr=null;_mud=null;it.rev=(it.rev||0)+1;it.sync=false};
+
+// ---------- ponto de conferência ----------
+// foto = cópia comprimida dos lançamentos + orçamento + configurações; h = impressão digital (hash) de cada lançamento, para achar o que mudou
+let pontos=LS.get('pontos',[]),_mud=null,avisoRetroN=0;
+const hItem=i=>{let h=2166136261;const t=[i.tipo,i.data,i.desc,i.cat,i.pag,i.valor,i.st,i.reemb?1:0,i.grupo,i.parc,i.venc||''].join('\u0001');for(let k=0;k<t.length;k++){h^=t.charCodeAt(k);h=Math.imul(h,16777619)}return(h>>>0).toString(36)};
+const hKey=i=>hItem(i)+'|'+i.data;   // impressão digital + data (a data permite saber se um apagado era anterior à conferência)
+const pontoRef=()=>pontos.find(x=>!x.auto)||pontos[0]||null;
+async function comp(str){
+  if(window.CompressionStream){const b=new Uint8Array(await new Response(new Blob([str]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());let t='';for(let k=0;k<b.length;k+=0x8000)t+=String.fromCharCode.apply(null,b.subarray(k,k+0x8000));return'g:'+btoa(t)}
+  return'p:'+str;
+}
+async function descomp(z){
+  if(z.startsWith('p:'))return z.slice(2);
+  const u=Uint8Array.from(atob(z.slice(2)),c=>c.charCodeAt(0));
+  return await new Response(new Blob([u]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+}
+function mudancas(){   // compara os lançamentos de agora com a foto de referência: novo / editado / apagado (só ids)
+  if(_mud)return _mud;
+  const p=pontoRef(),r={p,novo:[],edit:[],apag:[],retro:0,map:new Map()};
+  if(p){
+    const cur=new Map();
+    live().forEach(i=>{cur.set(i.id,i);const h=p.h[i.id];if(h===undefined){r.novo.push(i.id);r.map.set(i.id,'novo');if(i.data<=p.ref)r.retro++}else if(h!==hKey(i)){r.edit.push(i.id);r.map.set(i.id,'editado');if(i.data<=p.ref||h.split('|')[1]<=p.ref)r.retro++}});
+    Object.keys(p.h).forEach(id=>{if(!cur.has(id)){r.apag.push(id);if(p.h[id].split('|')[1]<=p.ref)r.retro++}});
+  }
+  return _mud=r;
+}
+let _refIt=null;
+async function refItens(){   // lançamentos da foto de referência, por id (carrega uma vez)
+  const p=pontoRef();if(!p)return new Map();
+  if(_refIt&&_refIt.id===p.id)return _refIt.m;
+  const j=JSON.parse(await descomp(p.z));_refIt={id:p.id,m:new Map(j.items.map(i=>[i.id,i]))};return _refIt.m;
+}
+async function criaFoto(auto){
+  const its=live().map(i=>{const o={id:i.id,tipo:i.tipo,data:i.data,desc:i.desc,cat:i.cat,pag:i.pag,valor:i.valor,st:i.st,reemb:!!i.reemb,reembRec:i.reembRec||0,grupo:i.grupo||'',parc:i.parc||'',venc:i.venc||''};if(i.mo)o.mo=i.mo;return o});
+  const h={};its.forEach(i=>{h[i.id]=hKey(i)});
+  const rec=r2(its.filter(i=>i.tipo==='receita').reduce((a,i)=>a+i.valor,0)),desp=r2(its.filter(i=>i.tipo==='despesa').reduce((a,i)=>a+i.valor,0));
+  const f={id:uid(),quando:new Date().toISOString(),ref:hoje(),auto:!!auto,nuvem:false,h,res:{n:its.length,saldo:saldoTotal(),rec,desp},
+    z:await comp(JSON.stringify({items:its,orc:JSON.parse(JSON.stringify(orc)),cfg:cfgObj()}))};
+  return f;
+}
+function guardaPontos(lista){
+  pontos=lista.slice(0,2);_mud=null;_refIt=null;
+  let ok=true;try{localStorage.setItem('pontos',JSON.stringify(pontos))}catch(e){ok=false}
+  if(!ok&&pontos.length>1){pontos=pontos.slice(0,1);LS.set('pontos',pontos)}   // memória cheia: fica só a mais nova
+}
+async function enviaPontos(){   // manda para a planilha as fotos que ainda estão só no aparelho
+  if(!url||!navigator.onLine)return false;let tudo=true;
+  for(const f of pontos.filter(x=>!x.nuvem)){
+    try{await api({action:'ponto',ponto:{id:f.id,quando:f.quando,ref:f.ref,res:{...f.res,auto:!!f.auto},z:f.z},manter:pontos.map(x=>x.id)},'Ponto de conferência');f.nuvem=true}
+    catch(e){tudo=false;break}
+  }
+  LS.set('pontos',pontos);renderPontos();return tudo;
+}
+const fmtQuando=q=>{const d=new Date(q);return d.toLocaleDateString('pt-BR')+' às '+d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'})};
+function renderPontos(){
+  const bx=$('#pLista');if(!bx)return;
+  bx.innerHTML=pontos.length?pontos.map((f,k)=>`<div class="pto"><b>${f.auto?'Foto automática (antes de voltar)':(k===0||pontoRef()===f?'Conferência':'Conferência anterior')} · ${fmtQuando(f.quando)}</b>
+    <small>${f.res.n} lançamentos · saldo ${brl(f.res.saldo)} · ${f.nuvem?'também na planilha':'só neste aparelho'}</small>
+    <button class="btn sec" data-pvolta="${f.id}">Voltar para esta foto</button></div>`).join(''):'<p class="mut">Nenhum ponto ainda.</p>';
+}
+function avisoRetro(){   // depois de salvar/editar/excluir: avisa se mexeu em algo anterior à conferência
+  const m=mudancas();if(!m.p)return;
+  const n=m.retro;if(n>avisoRetroN){toast('⚠ Você alterou lançamento de antes da conferência de '+fmtD(m.p.ref).slice(0,5),5000)}
+  avisoRetroN=n;
+}
+async function marcaPonto(){
+  const pend=items.filter(i=>!i.sync).length;
+  if(pend&&url&&!confirm(`Há ${pend} alteração(ões) ainda sem backup no Google. Marcar a conferência mesmo assim?`))return;
+  $('#pMarcar').disabled=true;
+  try{
+    const f=await criaFoto(false);
+    guardaPontos([f,...pontos.filter(x=>!x.auto),...pontos.filter(x=>x.auto)]);
+    avisoRetroN=0;renderPontos();render();
+    toast('Conferência marcada ✓');
+    if(url)enviaPontos().then(ok=>{if(ok)toast('Foto também salva na planilha ✓')});
+  }catch(e){toast('Não consegui criar a foto: '+e.message,4500)}
+  $('#pMarcar').disabled=false;
+}
+async function voltaPonto(id){
+  const f=pontos.find(x=>x.id===id);if(!f)return;
+  let snap;try{snap=JSON.parse(await descomp(f.z))}catch(e){toast('Foto ilegível: '+e.message,4500);return}
+  const cur=new Map(live().map(i=>[i.id,i])),sid=new Set(snap.items.map(i=>i.id));
+  let novos=0,editados=0,apagados=0;
+  snap.items.forEach(x=>{const o=cur.get(x.id);if(!o)apagados++;else if(hKey(o)!==f.h[x.id])editados++});
+  cur.forEach((o,id)=>{if(!sid.has(id))novos++});
+  if(!confirm(`Voltar os dados para a foto de ${fmtQuando(f.quando)}?\n\n• ${novos} lançamento(s) criado(s) depois serão removidos\n• ${editados} editado(s) voltam como estavam\n• ${apagados} apagado(s) voltam\n\nAntes, o app guarda uma foto do estado de agora para você poder desfazer.`))return;
+  const seg=await criaFoto(true);
+  const atual=new Map(items.map(i=>[i.id,i]));
+  items.forEach(i=>{if(!sid.has(i.id)&&!i.del){i.del=true;touch(i)}});   // criados depois: saem (e saem da planilha no próximo envio)
+  snap.items.forEach(x=>{
+    const n={grupo:'',parc:'',reembRec:0,...x},o=atual.get(x.id);
+    if(o){Object.keys(n).forEach(k=>{o[k]=n[k]});delete o.del;touch(o)}
+    else items.push({...n,sync:false,rev:1});
+  });
+  // orçamento: o que existe agora e não existia na foto vira 0 (a planilha só sobrescreve, não apaga)
+  const no=JSON.parse(JSON.stringify(snap.orc||{}));
+  Object.entries(orc).forEach(([m,o])=>Object.keys(o).forEach(c=>{no[m]=no[m]||{};if(no[m][c]===undefined)no[m][c]=0}));
+  orc=no;orcRev++;orcDirty=true;
+  const c=snap.cfg||{};if(Array.isArray(c.cats))cats=c.cats;if(Array.isArray(c.catsR))catsR=c.catsR;if(Array.isArray(c.cartoes))cartoes=c.cartoes;if(c.auto)auto=c.auto;
+  garanteReCat();LS.set('cats',cats);LS.set('catsR',catsR);LS.set('cartoes',cartoes);LS.set('auto',auto);cfgDirty=true;cfgRev++;LS.set('cfgDirty',true);
+  f.auto=false;guardaPontos([f,seg]);avisoRetroN=0;
+  _rr=null;save();saveOrc();fillCfg();fillAuto();fillPag();renderPontos();render();sync();
+  toast('Dados voltaram para a foto de '+fmtQuando(f.quando),4500);
+}
 
 // ---------- cálculos ----------
 // ----- despesas divididas: cada devolução é uma receita "Reembolso" ligada à despesa (grupo 'r:<chave>')
@@ -713,7 +830,7 @@ async function sync(manual){
     if(manual)toast('Sincronizado ✓');
   }catch(e){falhou=e;$('#status').innerHTML=esc('Falha ao sincronizar: '+e.message+(lotes>1?' O que já foi enviado fica salvo; toque de novo para continuar.':' Seus lançamentos continuam salvos no aparelho e serão reenviados.'))+' <button class="btn sec" data-retry="1" type="button">Tentar de novo</button>';if(manual)toast(e.message,4500)}
   syncing=false;renderStatus();   // a tela já foi redesenhada pela ação; aqui só o indicador muda
-  if(!falhou){falhas=0;if(again||items.some(i=>!i.sync)||orcDirty||cfgDirty)setTimeout(()=>sync(),400)}   // algo mudou durante o envio
+  if(!falhou){falhas=0;if(again||items.some(i=>!i.sync)||orcDirty||cfgDirty)setTimeout(()=>sync(),400);else if(pontos.some(x=>!x.nuvem))enviaPontos()}   // algo mudou durante o envio
   else if(falhou.tentar){falhas++;retryT=setTimeout(()=>sync(),Math.min(300000,20000*2**(falhas-1)))}   // falha passageira: tenta de novo sozinho (20s, 40s... até 5 min)
 }
 
@@ -726,7 +843,7 @@ function rowHTML(i,ano=false,semData=false){
   const r=i.tipo==='receita',inv=!r&&isInv(i.cat);
   const topo=r?(i.st==='pend'?'Receita prevista':'Receita recebida'):[semData?'':(ano?fmtD(i.data):fmtD(i.data).slice(0,5)),i.pag||'À vista',i.venc?'vence '+fmtD(i.venc).slice(0,5):''].filter(Boolean).join(' · ');
   const base=[esc(i.cat),inv?'investimento':'',i.grupo==='auto'?'automático':'',(!r&&!inv&&i.reemb&&(!i.parc||/^1\//.test(i.parc)))?tagRe(i):''].filter(Boolean).join(' · ');
-  return `<div class="item li" data-id="${i.id}"><i class="d" style="background:${catCor(i.cat)}"></i><div class="tx"><small>${r?topo:esc(topo)}</small><b>${esc(i.desc||i.cat)}${i.parc?` <small class="pc">(${i.parc})</small>`:''}</b><em>${base}</em></div><div class="rt"><div class="am"><div class="v ${r?'pos':inv?'inv':'neg'}">${r?'+':'−'} ${brl(i.valor)}</div>${i.st==='pend'&&!r?'<span class="s">pendente</span>':''}</div>${i.st==='pend'?`<button class="ckb" data-ck="${i.id}" aria-label="Marcar como realizado">✓</button>`:''}</div></div>`;
+  return `<div class="item li" data-id="${i.id}"><i class="d" style="background:${catCor(i.cat)}"></i><div class="tx"><small>${r?topo:esc(topo)}</small><b>${esc(i.desc||i.cat)}${filtro==='mud'&&aba==='lista'&&mudancas().map.get(i.id)?`<span class="mudb">${mudancas().map.get(i.id)}</span>`:''}${i.parc?` <small class="pc">(${i.parc})</small>`:''}</b><em>${base}</em></div><div class="rt"><div class="am"><div class="v ${r?'pos':inv?'inv':'neg'}">${r?'+':'−'} ${brl(i.valor)}</div>${i.st==='pend'&&!r?'<span class="s">pendente</span>':''}</div>${i.st==='pend'?`<button class="ckb" data-ck="${i.id}" aria-label="Marcar como realizado">✓</button>`:''}</div></div>`;
 }
 // cor de cada categoria: a mesma do Resumo (ordem de gasto do mês aberto); fora do Resumo, cor neutra
 const PAL=['#2f6f5e','#5b9a86','#8fbfae','#c9a24d','#b9794f','#7a8fa6','#9b7fb0','#cf7f8c','#a9b3ad'];
@@ -827,7 +944,9 @@ function renderPainel(){
     <div class="mbar"><i style="width:${pc(pagas)}%;background:var(--bad)"></i><i style="width:${pc(ap)}%;background:var(--bad);opacity:.35"></i></div>
     <div class="lg"><span><i style="background:var(--bad)"></i>Pago ${brl(pagas)}</span><span><i style="background:var(--bad);opacity:.35"></i>A gastar ${brl(ap)}</span></div>
     <div class="more"></div></summary>${saldo}${previsao}</details>`:'';
-  $('#painel').innerHTML=card1+aPagarCard()+resumoCard();
+  const mm=mudancas(),cfCard=mm.p?(()=>{const n=mm.novo.length+mm.edit.length+mm.apag.length,dif=r2(sa-mm.p.res.saldo);
+    return`<div class="card cf lk" data-lp="mud"><div><b>✓ Conferido em ${fmtQuando(mm.p.quando)}</b><small>Saldo na conferência ${brl(mm.p.res.saldo)} · hoje ${brl(sa)} (${dif<0?'−':'+'} ${brl(Math.abs(dif))})</small><small>${n?`${n} mudança(s) desde então: ${mm.novo.length} novo(s), ${mm.edit.length} editado(s), ${mm.apag.length} apagado(s)`:'Nada mudou desde então'}${mm.retro?` · <span class="w">⚠ ${mm.retro} em data anterior à conferência</span>`:''}</small></div>${n?'<span class="go">Ver ›</span>':''}</div>`})():'';
+  $('#painel').innerHTML=card1+cfCard+aPagarCard()+resumoCard();
 }
 
 function rotuloDia(d){
@@ -849,7 +968,7 @@ function agrupaDias(L){
 }
 const norm=s=>String(s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 function renderLista(){
-  const fs=[['todos','Todos'],['despesa','Despesas'],['receita','Receitas'],['rec','Recebidas'],['pagas','Pagas'],['inv','Investimentos'],['pend','Pendentes'],['reemb','A receber (divididas)']];
+  const fs=[['todos','Todos'],...(pontoRef()?[['mud','Mudou desde a conferência']]:[]),['despesa','Despesas'],['receita','Receitas'],['rec','Recebidas'],['pagas','Pagas'],['inv','Investimentos'],['pend','Pendentes'],['reemb','A receber (divididas)']];
   $('#chips').innerHTML=fs.map(([k,n])=>`<button class="fchip ${filtro===k?'on':''}" data-f="${k}">${n}</button>`).join('');
   const todas=[...new Set([...cats,...catsR,...live().map(i=>i.cat)])].sort((a,b)=>a.localeCompare(b,'pt-BR')),sel=$('#fCat'),cur=sel.value,key=todas.join('|');
   if(sel.dataset.k!==key){sel.innerHTML='<option value="">Todas as categorias</option>'+todas.map(opt).join('');sel.value=todas.includes(cur)?cur:'';sel.dataset.k=key}
@@ -875,21 +994,22 @@ function renderLista(){
   }[fatKey.slice(0,1)];
   const porCx=filtro==='pend'&&lockMes&&!!pm;   // vindo da linha do Painel: pendentes pelo dia em que saem do caixa
   const nPer=filtro==='pend'&&!lockMes;   // pendentes: entra também o que vence no período
-  let L=fatKey?live().filter(fk(fatKey.slice(2))):live().filter(i=>porCx?(i.st==='pend'&&(i.tipo==='despesa'?cd(i).startsWith(pm):i.data.startsWith(pm))):(i.data>=ini&&i.data<=fim)||(nPer&&i.venc&&i.venc>=ini&&i.venc<=fim&&i.tipo==='despesa'));
+  const MU=filtro==='mud'&&pontoRef()?mudancas():null;
+  let L=MU?live().filter(i=>MU.map.has(i.id)):fatKey?live().filter(fk(fatKey.slice(2))):live().filter(i=>porCx?(i.st==='pend'&&(i.tipo==='despesa'?cd(i).startsWith(pm):i.data.startsWith(pm))):(i.data>=ini&&i.data<=fim)||(nPer&&i.venc&&i.venc>=ini&&i.venc<=fim&&i.tipo==='despesa'));
   if(fc)L=L.filter(i=>i.cat===fc);
   if(q)L=L.filter(i=>norm(`${i.desc} ${i.cat} ${i.pag||''} ${String(i.valor).replace('.',',')} ${fmtD(i.data)}`).includes(q));
   const f={despesa:i=>i.tipo==='despesa'&&!isInv(i.cat),inv:i=>i.tipo==='despesa'&&isInv(i.cat),receita:i=>i.tipo==='receita',pend:i=>i.st==='pend',rec:i=>i.tipo==='receita'&&i.st==='ok',pagas:i=>i.tipo==='despesa'&&i.st==='ok',reemb:i=>i.tipo==='despesa'&&i.reemb&&!isInv(i.cat)&&(!i.parc||/^1\//.test(i.parc))&&(reInfo(i).falta>0.004||!reInfo(i).par)}[filtro];
-  if(f&&!fatKey)L=L.filter(f);
+  if(f&&!fatKey&&!MU)L=L.filter(f);
   L.sort(ord);
   const s=L.reduce((a,i)=>{
     if(i.tipo==='despesa'){a.d+=i.valor;if(i.st==='pend')a.dp+=i.valor;if(i.reemb&&!isInv(i.cat)&&(!i.parc||/^1\//.test(i.parc))){const x=reInfo(i);a.rp+=x.par?x.falta:0}}
     else{a.r+=i.valor;if(i.st==='pend')a.rpd+=i.valor}return a},{d:0,dp:0,rp:0,r:0,rpd:0});
-  $('#sumLista').textContent=fatKey?`${fatLabel||'A pagar'}: ${L.length} lançamento(s) · ${brl(r2(s.d))}`:!emMes?`${L.length} resultado(s)${escopo}${L.length>200?' (mostrando 200)':''} · despesas ${brl(r2(s.d))} · receitas ${brl(r2(s.r))}`
+  $('#sumLista').textContent=MU?`Desde a conferência de ${fmtD(MU.p.ref)}: ${MU.novo.length} novo(s) · ${MU.edit.length} editado(s) · ${MU.apag.length} apagado(s)`:fatKey?`${fatLabel||'A pagar'}: ${L.length} lançamento(s) · ${brl(r2(s.d))}`:!emMes?`${L.length} resultado(s)${escopo}${L.length>200?' (mostrando 200)':''} · despesas ${brl(r2(s.d))} · receitas ${brl(r2(s.r))}`
     :filtro==='reemb'?`Divididas com devolução em aberto: ${L.length} despesa(s), ${brl(r2(s.rp))} a receber`
     :filtro==='pend'?`Despesas pendentes: ${brl(r2(s.dp))} · Receitas previstas: ${brl(r2(s.rpd))}`:`${L.length} lançamento(s)`;
   const MESN=m=>mesNome(m),rotPer={mes0:'Mês atual',mes1:'Mês passado',esp:pm?MESN(pm):'Mês','3m':'Últimos 3 meses',ano:'Este ano',ant:'Ano passado','12m':'Últimos 12 meses',tudo:'Todos os meses',custom:'Personalizado'}[per];
   const at=[];
-  if(per!=='mes0')at.push(['per','Período',rotPer]);
+  if(per!=='mes0'&&!MU)at.push(['per','Período',rotPer]);
   if(fc)at.push(['cat','Categoria',fc]);
   if($('#busca').value.trim())at.push(['q','Busca','“'+$('#busca').value.trim()+'”']);
   if(filtro!=='todos'&&!fatKey)at.push(['f','Tipo',(fs.find(x=>x[0]===filtro)||[0,filtro])[1]]);
@@ -897,7 +1017,24 @@ function renderLista(){
   const la=$('#lAtivos');la.hidden=!at.length;la.innerHTML=at.map(([k,r,v])=>`<button class="ac" data-x="${k}">${esc(r)}: <b>${esc(v)}</b> ✕</button>`).join('');
   $('#lLimpar').hidden=!at.length;$('#lDot').textContent=(filtro!=='todos'||q||fc)?'●':'';$('#lDot').style.display=(filtro!=='todos'||q||fc)?'inline-block':'none';
   $('#lista').innerHTML=agrupaDias(L.slice(0,200));
+  if(MU&&MU.apag.length)refItens().then(m=>{   // apagados: só existem na foto; mostra com botão para trazer de volta
+    if(filtro!=='mud'||aba!=='lista')return;
+    const l=MU.apag.map(id=>m.get(id)).filter(Boolean).sort((a,b)=>b.data.localeCompare(a.data));
+    $('#lista').insertAdjacentHTML('beforeend',`<div class="lh"><h3>Apagados desde a conferência <span>${l.length}</span></h3></div>`+l.map(x=>`<div class="apg"><div>${esc(x.desc||x.cat)}<small>${fmtD(x.data)} · ${esc(x.cat)} · ${x.tipo==='receita'?'+':'−'} ${brl(x.valor)}</small></div><button class="btn sec" style="width:auto;margin:0" data-trazer="${x.id}">Trazer de volta</button></div>`).join(''));
+  });
 }
+$('#pMarcar').onclick=marcaPonto;
+$('#pLista').addEventListener('click',e=>{const b=e.target.closest('[data-pvolta]');if(b)voltaPonto(b.dataset.pvolta)});
+$('#pBuscar').onclick=async()=>{
+  if(!url){toast('Configure a URL primeiro');return}
+  try{
+    const j=await api({action:'pontos'},'Buscar fotos');let n=0;
+    (j.pontos||[]).forEach(x=>{if(pontos.some(o=>o.id===x.id)||!x.z)return;
+      descomp(x.z).then(t=>{const its=JSON.parse(t).items,h={};its.forEach(i=>{h[i.id]=hKey(i)});
+        guardaPontos([...pontos,{id:x.id,quando:x.quando,ref:x.ref,auto:!!(x.res&&x.res.auto),nuvem:true,h,res:x.res||{n:its.length,saldo:0},z:x.z}].sort((a,b)=>b.quando.localeCompare(a.quando)));renderPontos();render()}).catch(()=>{});n++});
+    toast(n?`${n} foto(s) encontrada(s) na planilha`:'Nenhuma foto nova na planilha',3500);
+  }catch(e){toast('Falha: '+e.message,4500)}
+};
 let buscaT=0;
 $('#busca').addEventListener('input',()=>{clearTimeout(buscaT);buscaT=setTimeout(()=>{lockMes=false;renderLista()},150)});
 $('#fCat').addEventListener('change',()=>{lockMes=false;renderLista()});
@@ -1080,7 +1217,7 @@ function salvar(){
   atualizaPag();prevParc();render();
   toast(n>1?`${n} parcelas lançadas ✓`:'Salvo ✓');
   if(tipo==='despesa')alertas(novos.map(x=>({m:bm(x),cat:x.cat})));
-  sync();
+  sync();setTimeout(avisoRetro,50);
 }
 
 // ---------- edição ----------
@@ -1147,7 +1284,7 @@ function salvaEdit(){
   });
   save();closeModal();render();toast(alvos.length?`Alterações salvas em ${alvos.length+1} parcelas ✓`:'Alterações salvas ✓');
   if(it.tipo==='despesa')alertas(afet);
-  sync();
+  sync();setTimeout(avisoRetro,50);
 }
 let syncExcl=0;
 function excluir(lista){
@@ -1170,6 +1307,7 @@ function excluir(lista){
     save();render();sync();
   },7000);
   clearTimeout(syncExcl);syncExcl=setTimeout(sync,7500);   // espera a janela do "Desfazer" antes de enviar a exclusão
+  setTimeout(avisoRetro,50);
 }
 
 // ---------- relatórios ----------
@@ -1349,6 +1487,7 @@ document.body.addEventListener('click',e=>{
   if(t.id==='mesLabel'){abreMp();return}
   if(t.id==='hojeBtn'){mes=curMes();render();return}
   const it=t.closest('.item');if(it){openEdit(it.dataset.id);return}
+  const tz=t.closest('[data-trazer]');if(tz){refItens().then(m=>{const x=m.get(tz.dataset.trazer);if(!x)return;const o=items.find(i=>i.id===x.id);if(o){Object.assign(o,{grupo:'',parc:'',reembRec:0,...x});delete o.del;touch(o)}else items.push({grupo:'',parc:'',reembRec:0,...x,sync:false,rev:1});save();render();sync();toast('Lançamento trazido de volta ✓')});return}
   const fc=t.closest('[data-f]');if(fc){filtro=fc.dataset.f;render();return}
   const gg=t.closest('[data-go]');if(gg){go(gg.dataset.go);return}
 });
@@ -1531,7 +1670,7 @@ $('#salvaCartoes').onclick=()=>{
   live().filter(x=>x.tipo==='despesa'&&x.st==='pend'&&x.venc).forEach(x=>{const c=cartaoDe(x.pag);if(!c)return;const nv=fatura(c,x.data).venc;if(nv!==x.venc){x.venc=nv;touch(x);n++}});
   if(n)save();render();toast(n?`Cartões salvos · ${n} fatura(s) recalculada(s)`:'Cartões salvos ✓');markCfg();
 };
-const GS_CODE="// Cole este código em script.google.com (Extensões > Apps Script) dentro da sua planilha,\n// substituindo o código anterior.\n// Primeira vez:  Implantar > Nova implantação > App da Web\n//                Executar como: Eu | Quem pode acessar: Qualquer pessoa\n// Se já tinha implantado: Implantar > Gerenciar implantações > ícone de lápis >\n//                Versão: \"Nova versão\" > Implantar (a URL continua a mesma).\n\n// >>> DEFINA SUA SENHA AQUI (troque o texto abaixo por uma senha longa e secreta, 16+ caracteres).\n// O app só consegue ler/gravar na planilha se enviar exatamente esta senha.\n// Use a mesma senha em Ajustes > \"Senha do backup\" no app.\nconst SENHA = 'TROQUE-ESTA-SENHA';\n\nconst ABA = 'Lançamentos';\nconst ABA_ORC = 'Orçamento';\nconst CAB = ['ID', 'Tipo', 'Data', 'Descrição', 'Categoria', 'Pagamento', 'Valor', 'Situação',\n             'Terá reembolso', 'Reembolso recebido', 'Grupo', 'Parcela', 'Vencimento da fatura', 'Mês do orçamento'];\nconst N = CAB.length;\n\nfunction abaLanc_() {\n  const ss = SpreadsheetApp.getActiveSpreadsheet();\n  let sh = ss.getSheetByName(ABA);\n  if (!sh) {\n    sh = ss.insertSheet(ABA);\n    // colunas de texto puro (evita que \"2/6\" vire data ou \"=...\" vire fórmula)\n    ['A', 'B', 'D', 'E', 'F', 'H', 'I', 'K', 'L', 'M', 'N'].forEach(c => sh.getRange(c + ':' + c).setNumberFormat('@'));\n    sh.getRange('C:C').setNumberFormat('yyyy-mm-dd');\n    ['G', 'J'].forEach(c => sh.getRange(c + ':' + c).setNumberFormat('R$ #,##0.00'));\n    sh.appendRow(CAB);\n    sh.setFrozenRows(1);\n    sh.getRange(1, 1, 1, N).setFontWeight('bold');\n    sh.hideColumns(1);\n    sh.hideColumns(11);\n  }\n  if (sh.getRange(1, 14).getValue() !== CAB[13]) {   // planilha de versão anterior: acrescenta a coluna \"Mês do orçamento\"\n    sh.getRange('N:N').setNumberFormat('@');\n    sh.getRange(1, 14).setValue(CAB[13]).setFontWeight('bold');\n  }\n  if (sh.getRange(1, 13).getValue() !== CAB[12]) {   // planilha criada em versão anterior: acrescenta a coluna nova\n    sh.getRange('M:M').setNumberFormat('@');\n    sh.getRange(1, 13).setValue(CAB[12]).setFontWeight('bold');\n  }\n  return sh;\n}\n\nfunction abaOrc_() {\n  const ss = SpreadsheetApp.getActiveSpreadsheet();\n  let sh = ss.getSheetByName(ABA_ORC);\n  if (!sh) {\n    sh = ss.insertSheet(ABA_ORC);\n    sh.getRange('A:B').setNumberFormat('@');\n    sh.getRange('C:C').setNumberFormat('R$ #,##0.00');\n    sh.appendRow(['Mês', 'Categoria', 'Planejado']);\n    sh.setFrozenRows(1);\n    sh.getRange('A1:C1').setFontWeight('bold');\n  }\n  return sh;\n}\n\nfunction abaCfg_() {\n  const ss = SpreadsheetApp.getActiveSpreadsheet();\n  let sh = ss.getSheetByName('Config');\n  if (!sh) { sh = ss.insertSheet('Config'); sh.getRange('A1').setValue('Configurações do app (categorias, cartões e benefício) - não edite'); }\n  return sh;\n}\n\nfunction json_(o) {\n  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);\n}\n\nfunction tipoLabel_(it) {\n  if (it.tipo === 'receita') return 'Receita';\n  return /^\\s*(aporte|reserva)/i.test(String(it.cat)) ? 'Investimento' : 'Despesa';\n}\n\nfunction sit_(it) {\n  if (it.st === 'pend') return 'Pendente';\n  return it.tipo === 'receita' ? 'Recebida' : 'Pago';\n}\n\nfunction checarSenha_(t) {\n  if (SENHA === 'TROQUE-ESTA-SENHA') return 'defina a SENHA no script';\n  if (typeof t !== 'string' || t !== SENHA) return 'senha incorreta';\n  return null;\n}\n\nfunction doPost(e) {\n  let body;\n  try { body = JSON.parse(e.postData.contents); } catch (err) { return json_({ ok: false, error: 'requisição inválida' }); }\n  const negado = checarSenha_(body && body.token);   // antes de tocar na planilha\n  if (negado) return json_({ ok: false, error: negado });\n  if (body.action === 'list') return listar_();\n  const lock = LockService.getScriptLock();\n  try { lock.waitLock(20000); } catch (err) { return json_({ ok: false, error: 'planilha ocupada' }); }\n  try {\n    if (body.action !== 'sync') return json_({ ok: false, error: 'ação inválida' });\n\n    // ---- lançamentos (lê a planilha uma vez, ajusta na memória e grava em bloco) ----\n    const sh = abaLanc_();\n    const last = sh.getLastRow();\n    const dados = last > 1 ? sh.getRange(2, 1, last - 1, N).getValues() : [];\n    const pos = {};\n    dados.forEach((r, i) => { pos[String(r[0])] = i; });\n    const apagar = {};\n    const novas = [];\n    const posNova = {};\n    let mudou = false;\n    (body.items || []).forEach(it => {\n      const k = String(it.id);\n      const p = pos[k];\n      if (it.del) {\n        if (p !== undefined) { apagar[p] = true; mudou = true; }\n        return;\n      }\n      const linha = [\n        it.id, tipoLabel_(it), it.data, it.desc || '', it.cat || '',\n        it.pag || '', Number(it.valor) || 0, sit_(it), it.reemb ? 'Sim' : 'Não',\n        Number(it.reembRec) || 0, it.grupo || '', it.parc || '', it.venc || '', it.mo || ''\n      ];\n      if (p !== undefined) { dados[p] = linha; delete apagar[p]; mudou = true; }\n      else if (posNova[k] !== undefined) novas[posNova[k]] = linha;\n      else { posNova[k] = novas.length; novas.push(linha); }\n    });\n    let finais = dados;\n    if (mudou) {\n      finais = dados.filter((_, i) => !apagar[i]);\n      if (finais.length) sh.getRange(2, 1, finais.length, N).setValues(finais);\n      const sobra = dados.length - finais.length;\n      if (sobra > 0) sh.deleteRows(finais.length + 2, sobra);   // remove as linhas do final de uma vez\n    }\n    if (novas.length) sh.getRange(finais.length + 2, 1, novas.length, N).setValues(novas);\n\n    // ---- orçamento (mescla por mês + categoria) ----\n    if (body.orc) {\n      const so = abaOrc_();\n      const lo = so.getLastRow();\n      const mapa = {};\n      if (lo > 1) so.getRange(2, 1, lo - 1, 3).getValues().forEach(r => { mapa[r[0] + '|' + r[1]] = [String(r[0]), String(r[1]), Number(r[2]) || 0]; });\n      body.orc.forEach(o => { mapa[o.mes + '|' + o.cat] = [String(o.mes), String(o.cat), Number(o.valor) || 0]; });\n      const linhas = Object.keys(mapa).sort().map(k => mapa[k]);\n      if (lo > 1) so.getRange(2, 1, lo - 1, 3).clearContent();\n      if (linhas.length) so.getRange(2, 1, linhas.length, 3).setValues(linhas);\n    }\n    // ---- configurações (categorias, cartões, benefício) ----\n    if (body.config) abaCfg_().getRange('A2').setNumberFormat('@').setValue(JSON.stringify(body.config));\n    return json_({ ok: true });\n  } catch (err) {\n    return json_({ ok: false, error: String(err) });\n  } finally {\n    lock.releaseLock();\n  }\n}\n\n// Acesso por endereço (navegador) não devolve dados: o app usa POST com senha.\nfunction doGet(e) {\n  return json_({ ok: false, error: 'acesso negado' });\n}\n\nfunction listar_() {\n  const ss = SpreadsheetApp.getActiveSpreadsheet();\n  const tz = ss.getSpreadsheetTimeZone();\n  const sh = abaLanc_();\n  const last = sh.getLastRow();\n  const items = last > 1 ? sh.getRange(2, 1, last - 1, N).getValues().map(r => ({\n    id: String(r[0]),\n    tipo: String(r[1]).toLowerCase() === 'receita' ? 'receita' : 'despesa',\n    data: r[2] instanceof Date ? Utilities.formatDate(r[2], tz, 'yyyy-MM-dd') : String(r[2]),\n    desc: String(r[3]), cat: String(r[4]), pag: String(r[5]),\n    valor: Number(r[6]) || 0,\n    st: r[7] === 'Pendente' ? 'pend' : 'ok',\n    reemb: r[8] === 'Sim' || Number(r[8]) > 0, reembRec: Number(r[9]) || 0,\n    grupo: String(r[10]), parc: String(r[11]), venc: String(r[12] || ''), mo: String(r[13] || '')\n  })) : [];\n  const so = abaOrc_();\n  const lo = so.getLastRow();\n  const orc = lo > 1 ? so.getRange(2, 1, lo - 1, 3).getValues().map(r => ({ mes: String(r[0]), cat: String(r[1]), valor: Number(r[2]) || 0 })) : [];\n  let config = null;\n  try { const v = abaCfg_().getRange('A2').getValue(); config = v ? JSON.parse(String(v)) : null; } catch (err) { config = null; }\n  return json_({ ok: true, items: items, orc: orc, config: config });\n}\n";
+const GS_CODE="// Cole este código em script.google.com (Extensões > Apps Script) dentro da sua planilha,\n// substituindo o código anterior.\n// Primeira vez:  Implantar > Nova implantação > App da Web\n//                Executar como: Eu | Quem pode acessar: Qualquer pessoa\n// Se já tinha implantado: Implantar > Gerenciar implantações > ícone de lápis >\n//                Versão: \"Nova versão\" > Implantar (a URL continua a mesma).\n\n// >>> DEFINA SUA SENHA AQUI (troque o texto abaixo por uma senha longa e secreta, 16+ caracteres).\n// O app só consegue ler/gravar na planilha se enviar exatamente esta senha.\n// Use a mesma senha em Ajustes > \"Senha do backup\" no app.\nconst SENHA = 'TROQUE-ESTA-SENHA';\n\nconst ABA = 'Lançamentos';\nconst ABA_ORC = 'Orçamento';\nconst CAB = ['ID', 'Tipo', 'Data', 'Descrição', 'Categoria', 'Pagamento', 'Valor', 'Situação',\n             'Terá reembolso', 'Reembolso recebido', 'Grupo', 'Parcela', 'Vencimento da fatura', 'Mês do orçamento'];\nconst N = CAB.length;\nconst ABA_PONTOS = 'Pontos';   // fotos do \"ponto de conferência\" (texto comprimido, dividido em pedaços)\nconst PEDACO = 45000;          // limite de uma célula do Google Planilhas: 50.000 caracteres\n\nfunction abaLanc_() {\n  const ss = SpreadsheetApp.getActiveSpreadsheet();\n  let sh = ss.getSheetByName(ABA);\n  if (!sh) {\n    sh = ss.insertSheet(ABA);\n    // colunas de texto puro (evita que \"2/6\" vire data ou \"=...\" vire fórmula)\n    ['A', 'B', 'D', 'E', 'F', 'H', 'I', 'K', 'L', 'M', 'N'].forEach(c => sh.getRange(c + ':' + c).setNumberFormat('@'));\n    sh.getRange('C:C').setNumberFormat('yyyy-mm-dd');\n    ['G', 'J'].forEach(c => sh.getRange(c + ':' + c).setNumberFormat('R$ #,##0.00'));\n    sh.appendRow(CAB);\n    sh.setFrozenRows(1);\n    sh.getRange(1, 1, 1, N).setFontWeight('bold');\n    sh.hideColumns(1);\n    sh.hideColumns(11);\n  }\n  if (sh.getRange(1, 14).getValue() !== CAB[13]) {   // planilha de versão anterior: acrescenta a coluna \"Mês do orçamento\"\n    sh.getRange('N:N').setNumberFormat('@');\n    sh.getRange(1, 14).setValue(CAB[13]).setFontWeight('bold');\n  }\n  if (sh.getRange(1, 13).getValue() !== CAB[12]) {   // planilha criada em versão anterior: acrescenta a coluna nova\n    sh.getRange('M:M').setNumberFormat('@');\n    sh.getRange(1, 13).setValue(CAB[12]).setFontWeight('bold');\n  }\n  return sh;\n}\n\nfunction abaOrc_() {\n  const ss = SpreadsheetApp.getActiveSpreadsheet();\n  let sh = ss.getSheetByName(ABA_ORC);\n  if (!sh) {\n    sh = ss.insertSheet(ABA_ORC);\n    sh.getRange('A:B').setNumberFormat('@');\n    sh.getRange('C:C').setNumberFormat('R$ #,##0.00');\n    sh.appendRow(['Mês', 'Categoria', 'Planejado']);\n    sh.setFrozenRows(1);\n    sh.getRange('A1:C1').setFontWeight('bold');\n  }\n  return sh;\n}\n\nfunction abaCfg_() {\n  const ss = SpreadsheetApp.getActiveSpreadsheet();\n  let sh = ss.getSheetByName('Config');\n  if (!sh) { sh = ss.insertSheet('Config'); sh.getRange('A1').setValue('Configurações do app (categorias, cartões e benefício) - não edite'); }\n  return sh;\n}\n\nfunction json_(o) {\n  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);\n}\n\nfunction tipoLabel_(it) {\n  if (it.tipo === 'receita') return 'Receita';\n  return /^\\s*(aporte|reserva)/i.test(String(it.cat)) ? 'Investimento' : 'Despesa';\n}\n\nfunction sit_(it) {\n  if (it.st === 'pend') return 'Pendente';\n  return it.tipo === 'receita' ? 'Recebida' : 'Pago';\n}\n\nfunction checarSenha_(t) {\n  if (SENHA === 'TROQUE-ESTA-SENHA') return 'defina a SENHA no script';\n  if (typeof t !== 'string' || t !== SENHA) return 'senha incorreta';\n  return null;\n}\n\nfunction doPost(e) {\n  let body;\n  try { body = JSON.parse(e.postData.contents); } catch (err) { return json_({ ok: false, error: 'requisição inválida' }); }\n  const negado = checarSenha_(body && body.token);   // antes de tocar na planilha\n  if (negado) return json_({ ok: false, error: negado });\n  if (body.action === 'list') return listar_();\n  if (body.action === 'pontos') return listarPontos_();\n  const lock = LockService.getScriptLock();\n  try { lock.waitLock(20000); } catch (err) { return json_({ ok: false, error: 'planilha ocupada' }); }\n  try {\n    if (body.action === 'ponto') return gravarPonto_(body);\n    if (body.action !== 'sync') return json_({ ok: false, error: 'ação inválida' });\n\n    // ---- lançamentos (lê a planilha uma vez, ajusta na memória e grava em bloco) ----\n    const sh = abaLanc_();\n    const last = sh.getLastRow();\n    const dados = last > 1 ? sh.getRange(2, 1, last - 1, N).getValues() : [];\n    const pos = {};\n    dados.forEach((r, i) => { pos[String(r[0])] = i; });\n    const apagar = {};\n    const novas = [];\n    const posNova = {};\n    let mudou = false;\n    (body.items || []).forEach(it => {\n      const k = String(it.id);\n      const p = pos[k];\n      if (it.del) {\n        if (p !== undefined) { apagar[p] = true; mudou = true; }\n        return;\n      }\n      const linha = [\n        it.id, tipoLabel_(it), it.data, it.desc || '', it.cat || '',\n        it.pag || '', Number(it.valor) || 0, sit_(it), it.reemb ? 'Sim' : 'Não',\n        Number(it.reembRec) || 0, it.grupo || '', it.parc || '', it.venc || '', it.mo || ''\n      ];\n      if (p !== undefined) { dados[p] = linha; delete apagar[p]; mudou = true; }\n      else if (posNova[k] !== undefined) novas[posNova[k]] = linha;\n      else { posNova[k] = novas.length; novas.push(linha); }\n    });\n    let finais = dados;\n    if (mudou) {\n      finais = dados.filter((_, i) => !apagar[i]);\n      if (finais.length) sh.getRange(2, 1, finais.length, N).setValues(finais);\n      const sobra = dados.length - finais.length;\n      if (sobra > 0) sh.deleteRows(finais.length + 2, sobra);   // remove as linhas do final de uma vez\n    }\n    if (novas.length) sh.getRange(finais.length + 2, 1, novas.length, N).setValues(novas);\n\n    // ---- orçamento (mescla por mês + categoria) ----\n    if (body.orc) {\n      const so = abaOrc_();\n      const lo = so.getLastRow();\n      const mapa = {};\n      if (lo > 1) so.getRange(2, 1, lo - 1, 3).getValues().forEach(r => { mapa[r[0] + '|' + r[1]] = [String(r[0]), String(r[1]), Number(r[2]) || 0]; });\n      body.orc.forEach(o => { mapa[o.mes + '|' + o.cat] = [String(o.mes), String(o.cat), Number(o.valor) || 0]; });\n      const linhas = Object.keys(mapa).sort().map(k => mapa[k]);\n      if (lo > 1) so.getRange(2, 1, lo - 1, 3).clearContent();\n      if (linhas.length) so.getRange(2, 1, linhas.length, 3).setValues(linhas);\n    }\n    // ---- configurações (categorias, cartões, benefício) ----\n    if (body.config) abaCfg_().getRange('A2').setNumberFormat('@').setValue(JSON.stringify(body.config));\n    return json_({ ok: true });\n  } catch (err) {\n    return json_({ ok: false, error: String(err) });\n  } finally {\n    lock.releaseLock();\n  }\n}\n\n// Acesso por endereço (navegador) não devolve dados: o app usa POST com senha.\nfunction doGet(e) {\n  return json_({ ok: false, error: 'acesso negado' });\n}\n\nfunction listar_() {\n  const ss = SpreadsheetApp.getActiveSpreadsheet();\n  const tz = ss.getSpreadsheetTimeZone();\n  const sh = abaLanc_();\n  const last = sh.getLastRow();\n  const items = last > 1 ? sh.getRange(2, 1, last - 1, N).getValues().map(r => ({\n    id: String(r[0]),\n    tipo: String(r[1]).toLowerCase() === 'receita' ? 'receita' : 'despesa',\n    data: r[2] instanceof Date ? Utilities.formatDate(r[2], tz, 'yyyy-MM-dd') : String(r[2]),\n    desc: String(r[3]), cat: String(r[4]), pag: String(r[5]),\n    valor: Number(r[6]) || 0,\n    st: r[7] === 'Pendente' ? 'pend' : 'ok',\n    reemb: r[8] === 'Sim' || Number(r[8]) > 0, reembRec: Number(r[9]) || 0,\n    grupo: String(r[10]), parc: String(r[11]), venc: String(r[12] || ''), mo: String(r[13] || '')\n  })) : [];\n  const so = abaOrc_();\n  const lo = so.getLastRow();\n  const orc = lo > 1 ? so.getRange(2, 1, lo - 1, 3).getValues().map(r => ({ mes: String(r[0]), cat: String(r[1]), valor: Number(r[2]) || 0 })) : [];\n  let config = null;\n  try { const v = abaCfg_().getRange('A2').getValue(); config = v ? JSON.parse(String(v)) : null; } catch (err) { config = null; }\n  return json_({ ok: true, items: items, orc: orc, config: config });\n}\n\n// ---- ponto de conferência: guarda as fotos (no máximo as que o app mandar manter) ----\nfunction abaPontos_() {\n  const ss = SpreadsheetApp.getActiveSpreadsheet();\n  let sh = ss.getSheetByName(ABA_PONTOS);\n  if (!sh) {\n    sh = ss.insertSheet(ABA_PONTOS);\n    sh.getRange('A:G').setNumberFormat('@');\n    sh.appendRow(['ID', 'Quando', 'Data de referência', 'Resumo', 'Parte', 'Total de partes', 'Dados (não edite)']);\n    sh.setFrozenRows(1);\n    sh.getRange('A1:G1').setFontWeight('bold');\n  }\n  return sh;\n}\n\nfunction gravarPonto_(body) {\n  const p = body.ponto;\n  if (!p || !p.id || typeof p.z !== 'string') return json_({ ok: false, error: 'requisição inválida' });\n  const manter = {};\n  (body.manter || []).forEach(id => { manter[String(id)] = true; });\n  manter[String(p.id)] = true;\n  const sh = abaPontos_();\n  const last = sh.getLastRow();\n  const apagar = [];\n  if (last > 1) {\n    sh.getRange(2, 1, last - 1, 1).getValues().forEach((r, i) => {\n      const id = String(r[0]);\n      if (id === String(p.id) || !manter[id]) apagar.push(i + 2);   // refaz a mesma foto e descarta as que o app não guarda mais\n    });\n  }\n  apagar.sort((a, b) => b - a).forEach(n => sh.deleteRow(n));\n  const total = Math.max(1, Math.ceil(p.z.length / PEDACO));\n  const resumo = JSON.stringify(p.res || {});\n  const linhas = [];\n  for (let k = 0; k < total; k++) {\n    linhas.push([String(p.id), String(p.quando || ''), String(p.ref || ''), k === 0 ? resumo : '', String(k + 1), String(total), p.z.slice(k * PEDACO, (k + 1) * PEDACO)]);\n  }\n  sh.getRange(sh.getLastRow() + 1, 1, linhas.length, 7).setValues(linhas);\n  return json_({ ok: true });\n}\n\nfunction listarPontos_() {\n  const sh = abaPontos_();\n  const last = sh.getLastRow();\n  const por = {};\n  if (last > 1) {\n    sh.getRange(2, 1, last - 1, 7).getValues().forEach(r => {\n      const id = String(r[0]);\n      const o = por[id] || (por[id] = { id: id, quando: String(r[1]), ref: String(r[2]), res: null, partes: [] });\n      if (r[3]) { try { o.res = JSON.parse(String(r[3])); } catch (err) { o.res = null; } }\n      o.partes[Number(r[4]) - 1] = String(r[6]);\n    });\n  }\n  const pontos = Object.keys(por).map(id => {\n    const o = por[id];\n    return { id: o.id, quando: o.quando, ref: o.ref, res: o.res, z: o.partes.join('') };\n  }).sort((a, b) => b.quando.localeCompare(a.quando));\n  return json_({ ok: true, pontos: pontos });\n}\n";
 function fillRn(){$('#rnOld').innerHTML=[...new Set([...cats,...catsR])].map(opt).join('')}
 $('#renomeia').onclick=()=>{
   const a=$('#rnOld').value,b=$('#rnNew').value.trim();
@@ -1556,7 +1695,7 @@ $('#status').addEventListener('click',e=>{if(e.target.closest('[data-retry]'))sy
 // ---------- início ----------
 fillPag();
 $('#data').value=hoje();
-renderLog();infoArmaz();migPag();migReemb();autoLancar();fillCfg();fillAuto();setTipo('despesa');go('lancar');
+renderLog();renderPontos();infoArmaz();migPag();migReemb();autoLancar();fillCfg();fillAuto();setTipo('despesa');go('lancar');
 window.addEventListener('online',()=>sync());
 let diaApp=hoje();
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){const h=hoje();if(h!==diaApp){const antigo=diaApp;diaApp=h;if(mes===antigo.slice(0,7))mes=h.slice(0,7);if($('#data').value===antigo)$('#data').value=h;render()}if(!$('#data').value)$('#data').value=hoje();if(autoLancar())render();sync()}});
