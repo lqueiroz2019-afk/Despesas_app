@@ -1,4 +1,4 @@
-const CACHE = 'nuvem-12b140c4';
+const CACHE = 'nuvem-f879879d';
 const SDK = 'nuvem-sdk';   // peças do Firebase (vêm do Google); guardadas para o app abrir sem internet
 const FILES = ['./', './index.html', './fb.js', './manifest.json', './icon-192.png', './icon-512.png'];
 

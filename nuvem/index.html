@@ -890,7 +890,7 @@ async function fsPush(){
   const pend=items.filter(i=>fsH[i.id]!==hFs(i)&&!(i.del&&fsH[i.id]===undefined));
   const m=metaAtual(),metaSuja=m.h!==fsMetaH;
   if(!pend.length&&!metaSuja){purgaDel();nvEstado();return}
-  fsBusy=true;nv.erro='';nvEstado();
+  fsBusy=true;nv.erro='';nv.progresso='';nvEstado();
   const snap=new Map(pend.map(i=>[i.id,hFs(i)])),t=Date.now();
   try{
     const edit=pend.filter(i=>fsH[i.id]!==undefined),novos=pend.filter(i=>fsH[i.id]===undefined);
@@ -902,7 +902,7 @@ async function fsPush(){
     novos.forEach(i=>{docs.push({...fsDoc(i),ts:t});if(!resumo)hist.push({id:i.id+'_'+snap.get(i.id),t,acao:'criou',itemId:i.id,antes:null,depois:fsDoc(i)})});
     edit.forEach(i=>{
       const d=fsDoc(i),a=antes.get(i.id)?semMeta(antes.get(i.id)):null;
-      if(a&&CAMPOS_FS.every(k=>a[k]===d[k]))return;   // já é igual ao que está na nuvem
+      if(a&&CAMPOS_FS.every(k=>a[k]===d[k]))return;   // já é igual ao que está na nuvem (o envio abaixo marca como feito)
       docs.push({...d,ts:t});
       hist.push({id:i.id+'_'+snap.get(i.id),t,acao:d.del?'apagou':'editou',itemId:i.id,antes:a,depois:d});
     });
@@ -916,9 +916,20 @@ async function fsPush(){
         if(ant.cfg!==m.cfg)hist.push({id:'cfg_'+m.h,t,acao:'config',nota:'Categorias, cartões ou lançamento automático alterados'});
       }
     }
-    await Promise.race([FB.enviar(docs,hist,meta),new Promise((_,rej)=>setTimeout(()=>rej(new Error('o servidor não respondeu a tempo; vou tentar de novo')),30000))]);
-    pend.forEach(i=>{fsH[i.id]=snap.get(i.id)});
-    if(metaSuja)fsMetaH=m.h;
+    // envia em pacotes de 300 e guarda o progresso de cada um: se cair no meio, a próxima tentativa continua de onde parou
+    const porItem=new Map();hist.forEach(h=>{if(h.itemId){if(!porItem.has(h.itemId))porItem.set(h.itemId,[]);porItem.get(h.itemId).push(h)}});
+    const pacotes=[];
+    for(let k=0;k<docs.length;k+=300){const ds=docs.slice(k,k+300);pacotes.push({docs:ds,hist:ds.flatMap(d=>porItem.get(d.id)||[])})}
+    if(!pacotes.length)pacotes.push({docs:[],hist:[]});
+    pacotes[0].hist.push(...hist.filter(h=>!h.itemId));pacotes[0].meta=meta;
+    let feitos=0;
+    for(const pk of pacotes){
+      await Promise.race([FB.enviar(pk.docs,pk.hist,pk.meta),new Promise((_,rej)=>setTimeout(()=>rej(new Error('o servidor não respondeu em 60 s (internet fraca ou regras do banco não publicadas); vou tentar de novo')),60000))]);
+      pk.docs.forEach(d=>{fsH[d.id]=snap.get(d.id)});
+      if(pk.meta)fsMetaH=m.h;
+      feitos+=pk.docs.length;nv.progresso=`${feitos} de ${docs.length}`;salvaFsH();nvEstado();
+    }
+    pend.forEach(i=>{fsH[i.id]=snap.get(i.id)});   // inclui os que já eram iguais aos da nuvem
     nv.ultimo=Date.now();LS.set('nvUltimo',nv.ultimo);salvaFsH();
     purgaDel();save();fsFalhas=0;
     if(items.some(i=>fsH[i.id]!==hFs(i)&&!(i.del&&fsH[i.id]===undefined))||metaAtual().h!==fsMetaH)fsAgenda(500);
@@ -990,7 +1001,7 @@ function nvEstado(){
   else if(!nv.user)s='Você ainda não entrou. Entre com sua conta Google para guardar os dados na nuvem.';
   else{
     const p=items.filter(i=>fsH[i.id]!==hFs(i)&&!(i.del&&fsH[i.id]===undefined)).length+(metaAtual().h!==fsMetaH?1:0);
-    s=`Conectado como ${nv.user.email}. `+(nv.erro?`Falha: ${nv.erro}`:fsBusy?'Enviando...':(!nv.servidor||!nv.metaOk)?'Conferindo com a nuvem...':p?`${p} alteração(ões) aguardando envio.`:'Tudo na nuvem ✓'+(nv.ultimo?` · último envio ${new Date(nv.ultimo).toLocaleString('pt-BR')}`:''));
+    s=`Conectado como ${nv.user.email}. `+(nv.erro?`Falha: ${nv.erro}`:fsBusy?('Enviando'+(nv.progresso?' '+nv.progresso:'')+'...'):(!nv.servidor||!nv.metaOk)?'Conferindo com a nuvem...':p?`${p} alteração(ões) aguardando envio.`:'Tudo na nuvem ✓'+(nv.ultimo?` · último envio ${new Date(nv.ultimo).toLocaleString('pt-BR')}`:''));
   }
   t.textContent=s;
   $('#nvEntrar').hidden=!window.FB||!!nv.user;$('#nvSair').hidden=!nv.user;$('#nvHist').hidden=!nv.user;
