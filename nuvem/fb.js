@@ -10,32 +10,30 @@ const CFG = {
   messagingSenderId: '556662147316',
   appId: '1:556662147316:web:7876cc60fa82705df436a1'
 };
+const PEDACO = 300000;   // foto da conferência: cada documento do Firestore aceita até 1 MB
 
-(async () => {
+async function carrega() {
+  if (window.FB) return;
   try {
     const [A, Au, Fs] = await Promise.all([
       import(B + 'firebase-app.js'),
       import(B + 'firebase-auth.js'),
       import(B + 'firebase-firestore.js')
     ]);
-    const app = A.initializeApp(CFG);
+    const app = A.getApps().length ? A.getApp() : A.initializeApp(CFG);
     const auth = Au.getAuth(app);
     let db;
     try {   // cópia local persistente: abre rápido e funciona sem internet
       db = Fs.initializeFirestore(app, { localCache: Fs.persistentLocalCache({ tabManager: Fs.persistentMultipleTabManager() }) });
     } catch (e) { db = Fs.getFirestore(app); }
 
-    const uid = () => (auth.currentUser ? auth.currentUser.uid : null);
-    const col = n => Fs.collection(db, 'users', uid(), n);
-    const metaRef = () => Fs.doc(db, 'users', uid(), 'meta', 'dados');
+    const col = n => Fs.collection(db, 'users', auth.currentUser.uid, n);
+    const metaRef = () => Fs.doc(db, 'users', auth.currentUser.uid, 'meta', 'dados');
     const limpa = o => JSON.parse(JSON.stringify(o));   // o Firestore recusa valores "undefined"
+    const comMeta = { includeMetadataChanges: true };
 
     window.FB = {
-      usuario: () => {
-        const u = auth.currentUser;
-        return u ? { uid: u.uid, email: u.email, nome: u.displayName } : null;
-      },
-      aoMudarLogin: cb => Au.onAuthStateChanged(auth, u => cb(u ? { uid: u.uid, email: u.email, nome: u.displayName } : null)),
+      aoMudarLogin: cb => Au.onAuthStateChanged(auth, u => cb(u ? { uid: u.uid, email: u.email } : null)),
       entrar: async () => {
         const p = new Au.GoogleAuthProvider();
         p.setCustomParameters({ prompt: 'select_account' });
@@ -47,48 +45,64 @@ const CFG = {
       },
       sair: () => Au.signOut(auth),
 
-      // grava lançamentos, histórico e configurações juntos, em lotes (limite do Firestore: 500 operações por lote)
+      // grava lançamentos, histórico e configurações juntos, num lote só (o app manda no máximo 200 lançamentos por vez)
       enviar: async (docs, hist, meta) => {
-        const ops = [];
-        (docs || []).forEach(d => ops.push(['i', d]));
-        (hist || []).forEach(h => ops.push(['h', h]));
-        if (meta) ops.push(['m', meta]);
-        for (let k = 0; k < ops.length; k += 400) {
-          const batch = Fs.writeBatch(db);
-          ops.slice(k, k + 400).forEach(([t, d]) => {
-            if (t === 'i') batch.set(Fs.doc(col('items'), d.id), limpa(d));
-            else if (t === 'h') { const { id, ...resto } = d; batch.set(Fs.doc(col('historico'), id), limpa(resto)); }
-            else batch.set(metaRef(), limpa(d));
-          });
-          await batch.commit();
-        }
+        const batch = Fs.writeBatch(db);
+        docs.forEach(d => batch.set(Fs.doc(col('items'), d.id), limpa(d)));
+        hist.forEach(h => { const { id, ...resto } = h; batch.set(Fs.doc(col('historico'), id), limpa(resto)); });
+        if (meta) batch.set(metaRef(), limpa(meta));
+        await batch.commit();
       },
-      obterItem: async id => {
-        try { const s = await Fs.getDoc(Fs.doc(col('items'), id)); return s.exists() ? s.data() : null; } catch (e) { return null; }
-      },
-      obterMeta: async () => {
-        try { const s = await Fs.getDoc(metaRef()); return s.exists() ? s.data() : null; } catch (e) { return null; }
-      },
-      // escuta mudanças feitas em outros aparelhos
-      ouvir: (onItens, onMeta, onErro) => {
-        const u1 = Fs.onSnapshot(col('items'), { includeMetadataChanges: true }, snap => {
-          const mud = snap.docChanges().filter(c => !c.doc.metadata.hasPendingWrites).map(c => ({ tipo: c.type, id: c.doc.id, dados: c.doc.data() }));
+      // leituras: se falharem, o erro sobe e o app tenta de novo (nunca grava histórico com "valor anterior" vazio por engano)
+      obterItem: async id => { const s = await Fs.getDoc(Fs.doc(col('items'), id)); return s.exists() ? s.data() : null; },
+      obterMeta: async () => { const s = await Fs.getDoc(metaRef()); return s.exists() ? s.data() : null; },
+
+      // escuta mudanças. desde > 0: só o que foi gravado depois desse momento (economiza a cota gratuita de leituras)
+      ouvir: (desde, onItens, onMeta, onErro) => {
+        let off = [], caiu = false;
+        const parar = () => { off.forEach(f => f()); off = []; };
+        const erro = e => { if (caiu) return; caiu = true; parar(); onErro(e); };
+        const q = desde > 0 ? Fs.query(col('items'), Fs.where('ts', '>', desde)) : col('items');
+        off.push(Fs.onSnapshot(q, comMeta, snap => {
+          const mud = snap.docChanges(comMeta).filter(c => !c.doc.metadata.hasPendingWrites).map(c => ({ tipo: c.type, id: c.doc.id, dados: c.doc.data() }));
           onItens(mud, { doServidor: !snap.metadata.fromCache });
-        }, e => onErro && onErro(e));
-        const u2 = Fs.onSnapshot(metaRef(), { includeMetadataChanges: true }, s => {
-          onMeta(s.exists() && !s.metadata.hasPendingWrites ? s.data() : null, { doServidor: !s.metadata.fromCache, existe: s.exists() });
-        }, e => onErro && onErro(e));
-        return () => { u1(); u2(); };
+        }, erro));
+        off.push(Fs.onSnapshot(metaRef(), comMeta, s => {
+          onMeta(s.exists() && !s.metadata.hasPendingWrites ? s.data() : null, { doServidor: !s.metadata.fromCache });
+        }, erro));
+        return () => { caiu = true; parar(); };
       },
-      historico: async n => {
-        const q = Fs.query(col('historico'), Fs.orderBy('t', 'desc'), Fs.limit(n || 100));
+      historico: async (n, itemId) => {
+        const q = itemId ? Fs.query(col('historico'), Fs.where('itemId', '==', itemId)) : Fs.query(col('historico'), Fs.orderBy('t', 'desc'), Fs.limit(n));
         const s = await Fs.getDocs(q);
-        return s.docs.map(d => ({ id: d.id, ...d.data() }));
+        return s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => b.t - a.t);
+      },
+
+      // fotos do ponto de conferência, divididas em pedaços; "manter" são os ids que continuam valendo
+      gravarPonto: async (p, manter) => {
+        const { z, ...info } = p, total = Math.max(1, Math.ceil(z.length / PEDACO));
+        const velhos = (await Fs.getDocs(col('pontos'))).docs;
+        const batch = Fs.writeBatch(db);
+        velhos.forEach(d => { if (!manter.includes(d.data().ponto)) batch.delete(d.ref); });
+        for (let k = 0; k < total; k++) batch.set(Fs.doc(col('pontos'), p.id + '_' + k), limpa({ ...info, ponto: p.id, k, total, z: z.slice(k * PEDACO, (k + 1) * PEDACO) }));
+        await batch.commit();
+      },
+      lerPontos: async () => {
+        const por = {};
+        (await Fs.getDocs(col('pontos'))).docs.forEach(d => { const x = d.data(); (por[x.ponto] = por[x.ponto] || []).push(x); });
+        return Object.values(por).filter(l => l.length === l[0].total).map(l => {
+          l.sort((a, b) => a.k - b.k);
+          const { ponto, k, total, z, ...info } = l[0];
+          return { ...info, id: ponto, z: l.map(x => x.z).join('') };
+        });
       }
     };
+    window.FB_ERRO = '';
     window.dispatchEvent(new Event('fb-pronto'));
   } catch (e) {
     window.FB_ERRO = String((e && e.message) || e);
     window.dispatchEvent(new Event('fb-erro'));
   }
-})();
+}
+carrega();
+window.addEventListener('online', carrega);   // abriu sem internet: tenta de novo quando ela voltar
